@@ -19,7 +19,7 @@ SPOON.__index = SPOON
 
 -- Metadata
 SPOON.name = "ShowApp"
-SPOON.version = "3.0.0"
+SPOON.version = "3.1.0"
 SPOON.author = "amrwc"
 SPOON.homepage = "https://github.com/amrwc/hammerspoon-spoons"
 SPOON.license = "MIT - https://opensource.org/licenses/MIT"
@@ -58,13 +58,30 @@ local function validate_config_or_throw(config)
     end
 end
 
-local function find_app_by_bundle_ids(bundleIds)
-    for i, bundleId in ipairs(bundleIds) do
+-- Returns all running apps matching `bundleIds`, ordered by `bundleIds`’ order.
+local function find_apps_by_bundle_ids(bundleIds)
+    local apps = {}
+    for _, bundleId in ipairs(bundleIds) do
         local foundApps = hs.application.applicationsForBundleID(bundleId)
-        if #foundApps > 0 then
-            return foundApps[1]
+        if #foundApps == 0 then
+            log_debug("No " .. bundleId .. " window was found")
         end
-        log_debug("No " .. bundleId .. " window was found")
+        for _, app in ipairs(foundApps) do
+            table.insert(apps, app)
+        end
+    end
+    return apps
+end
+
+-- Returns the index of `app` in `apps`, or nil if it isn't there.
+local function index_of_app(apps, app)
+    if not app then
+        return nil
+    end
+    for i, candidate in ipairs(apps) do
+        if candidate:pid() == app:pid() then
+            return i
+        end
     end
     return nil
 end
@@ -99,8 +116,8 @@ local function maybe_hide(app)
 end
 
 local function callback(config)
-    local app = find_app_by_bundle_ids(config.bundleIds)
-    if not app then
+    local apps = find_apps_by_bundle_ids(config.bundleIds)
+    if #apps == 0 then
         if config.launchIfNeeded then
             log_info(hs.inspect(config.bundleIds) .. " not running, launching first found app")
             maybe_launch(config.bundleIds)
@@ -108,8 +125,23 @@ local function callback(config)
         return
     end
 
-    local frontmostApp = hs.application.frontmostApplication()
-    if app:bundleID() == frontmostApp:bundleID() and config.hideIfFrontmost then
+    local frontmostIndex = index_of_app(apps, hs.application.frontmostApplication())
+    if not frontmostIndex then
+        -- None of the matching apps is frontmost, show the first one.
+        maybe_activate(apps[1])
+        return
+    end
+
+    if #apps > 1 then
+        -- One of the matching apps is frontmost, iterate to the next one (wrapping around).
+        local nextApp = apps[(frontmostIndex % #apps) + 1]
+        log_debug("Iterating from " .. apps[frontmostIndex]:bundleID() .. " to " .. nextApp:bundleID())
+        maybe_activate(nextApp)
+        return
+    end
+
+    local app = apps[frontmostIndex]
+    if config.hideIfFrontmost then
         log_debug(app:bundleID() .. " is the frontmost application, hiding it")
         maybe_hide(app)
         return
@@ -136,6 +168,11 @@ end
 return SPOON
 
 -- Changelog
+--
+-- 3.1.0:
+-- - Iterate through running apps matching bundleIds: if one of them is frontmost,
+--   the hotkey activates the next one (in bundleIds’ order, wrapping around).
+-- - hideIfFrontmost now only applies when exactly one matching app is running.
 --
 -- 3.0.0:
 -- - Change bundleId in config to bundleIds to support multiple ids for the same hotkey.
